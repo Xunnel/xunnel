@@ -1,4 +1,5 @@
 import json
+from unittest.mock import patch
 
 try:
     from requests_mock import mock
@@ -129,6 +130,19 @@ class TestAccountJournal(TransactionCase):
         self.assertEqual(len(transactions), 7)
 
     @mock()
+    def test_2b_retrieve_pending_transactions(self, request):
+        """Xunnel has no pending transactions, so the pending transactions button must not send a request to Xunnel
+        nor list the posted transactions as pending.
+        """
+        request.post(
+            "%sget_xunnel_transactions" % self.url,
+            text=json.dumps({"response": json.dumps({"balance": 0, "transactions": response.TRANSACTIONS})}),
+        )
+        action = self.journal.action_open_pending_bank_statement_lines()
+        self.assertEqual(action["params"]["title"], "No Pending Transactions")
+        self.assertEqual(request.call_count, 0)
+
+    @mock()
     def test_3_bad_retrieve_transactions_last_sync(self, request):
         """Test making a bank statement form online journal without
         having assigned an account journal. Also checks last_sync's refreshed
@@ -173,6 +187,48 @@ class TestAccountJournal(TransactionCase):
         )
         line = statement.line_ids
         self.assertFalse(line.online_transaction_identifier)
+
+    @patch("odoo.addons.account_online_synchronization.models.account_online.AccountOnlineLink._fetch_odoo_fin")
+    def test_6_retrieve_transactions_native_connection(self, fetch_odoo_fin):
+        """Connections not managed by Xunnel keep requesting the transaction type expected by Odoo's proxy.
+
+        Odoo's online synchronization calls the method without arguments to fetch posted transactions, while the
+        pending transactions button and the missing transactions wizard pass ``transactions_type`` by keyword.
+        """
+        fetch_odoo_fin.return_value = {}
+        link = self.env["account.online.link"].create({"name": "Native Bank", "state": "connected"})
+        account = self.env["account.online.account"].create(
+            {
+                "name": "Native Checking",
+                "account_online_link_id": link.id,
+                "online_identifier": "native_account",
+            }
+        )
+        journal = self.env["account.journal"].create(
+            {
+                "name": "Native bank",
+                "code": "NATB",
+                "type": "bank",
+                "account_online_account_id": account.id,
+                "bank_statements_source": "online_sync",
+            }
+        )
+
+        def requested_types():
+            return [call.args[0].rsplit("/", 1)[-1] for call in fetch_odoo_fin.call_args_list]
+
+        account._retrieve_transactions()
+        self.assertEqual(requested_types(), ["posted"])
+
+        fetch_odoo_fin.reset_mock()
+        action = journal.action_open_pending_bank_statement_lines()
+        self.assertEqual(action["params"]["title"], "No Pending Transactions")
+        self.assertEqual(requested_types(), ["pending"])
+
+        fetch_odoo_fin.reset_mock()
+        wizard = self.env["account.missing.transaction.wizard"].create({"journal_id": journal.id})
+        wizard.action_fetch_missing_transaction()
+        self.assertEqual(requested_types(), ["posted", "pending"])
 
 
 @tagged("account_journal")

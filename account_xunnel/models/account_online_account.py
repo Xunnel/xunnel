@@ -19,10 +19,13 @@ class AccountOnlineAccount(models.Model):
             return super()._refresh()
         return {"success": True, "data": {}}
 
-    def _retrieve_transactions(self, date=None, include_pendings=False):
+    def _retrieve_transactions(self, date=None, transactions_type="posted"):
         self.ensure_one()
         if not self.account_online_link_id.is_xunnel:
-            return super()._retrieve_transactions(date, include_pendings)
+            return super()._retrieve_transactions(date, transactions_type)
+        if transactions_type != "posted":
+            # Xunnel only provides posted transactions
+            return []
         resp_json = self._get_transactions()
         transactions = self._prepare_transactions(resp_json).get("transactions", [])
         return self._format_transactions(transactions)
